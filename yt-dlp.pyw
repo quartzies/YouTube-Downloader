@@ -1,309 +1,126 @@
-import tkinter as tk
-from tkinter import messagebox, filedialog
-import subprocess
-import os
-import json
-import threading
+import tkinter as tk,subprocess as sp,os,json,threading,time
+from tkinter import messagebox as mb,filedialog as fd
 from datetime import datetime
-
-CONFIG_FILE = "config.json"
-
-DEFAULT_CONFIG = {
-    "ytdlp_path": r"C:\ffmpeg\bin\yt-dlp.exe",
-    "ffmpeg_path": r"C:\ffmpeg\bin",
-    "output_folder_enabled": False,
-    "output_folder_path": "",
-    "save_details_enabled": False,
-}
-
-DEFAULT_OUTPUT_DIR = os.path.expanduser(r"~\Downloads\YouTube")
-os.makedirs(DEFAULT_OUTPUT_DIR, exist_ok=True)
-
-
-def load_config():
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r") as f:
-                data = json.load(f)
-            merged = DEFAULT_CONFIG.copy()
-            merged.update(data)
-            return merged
-        except (json.JSONDecodeError, OSError):
-            return DEFAULT_CONFIG.copy()
-    return DEFAULT_CONFIG.copy()
-
-
-def save_config(*args):
-    config = {
-        "ytdlp_path": ytdlp_path_var.get().strip(),
-        "ffmpeg_path": ffmpeg_path_var.get().strip(),
-        "output_folder_enabled": bool(custom_path_var.get()),
-        "output_folder_path": custom_path_entry.get().strip(),
-        "save_details_enabled": bool(save_details_var.get()),
-    }
+CF="config.json"
+D={"ytdlp_path":r"C:\ffmpeg\bin\yt-dlp.exe","ffmpeg_path":r"C:\ffmpeg\bin","output_folder_enabled":False,"output_folder_path":"","save_details_enabled":False,"audio_mode":"mp3"}
+OUT=os.path.expanduser(r"~\Downloads\YouTube")
+NW=getattr(sp,"CREATE_NO_WINDOW",0)
+def run(c):return sp.run(c,capture_output=True,text=True,encoding="utf-8",errors="replace",creationflags=NW)
+def load():
     try:
-        with open(CONFIG_FILE, "w") as f:
-            json.dump(config, f, indent=2)
-    except OSError:
-        pass
-
-
-config = load_config()
-
-
-def safe_filename(name, ext):
-    invalid_chars = '<>:"/\\|?*'
-    for ch in invalid_chars:
-        name = name.replace(ch, '')
-    if not name.lower().endswith(f'.{ext}'):
-        name += f'.{ext}'
-    return name
-
-
-def format_upload_date(raw_date):
+        with open(CF,encoding="utf-8")as f:return{**D,**json.load(f)}
+    except(OSError,ValueError):return D.copy()
+def save(*_):
     try:
-        return datetime.strptime(raw_date, "%Y%m%d").strftime("%b %d, %Y")
-    except (TypeError, ValueError):
-        return raw_date or "Unknown"
-
-
-def write_details_file(final_video_path, use_cookies, cookies_path):
-    base, _ = os.path.splitext(final_video_path)
-    info_json_path = base + ".info.json"
-    txt_path = base + ".txt"
-
-    if not os.path.exists(info_json_path):
-        return
-
+        with open(CF,"w",encoding="utf-8")as f:json.dump({"ytdlp_path":yv.get().strip(),"ffmpeg_path":fv.get().strip(),"output_folder_enabled":bool(cpv.get()),"output_folder_path":cpe.get().strip(),"save_details_enabled":bool(sdv.get()),"audio_mode":amv.get()},f,indent=2)
+    except OSError:pass
+cfg=load()
+def details(p):
+    if not p.endswith(".info.json"):return
     try:
-        with open(info_json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return
-
-    title = data.get("title", "")
-    webpage_url = data.get("webpage_url", "")
-    upload_date = format_upload_date(data.get("upload_date"))
-    description = data.get("description", "")
-
-    content = (
-        f"Video URL: {webpage_url}\n"
-        f"Video name: {title}\n"
-        f"Upload date: {upload_date}\n"
-        f"Description:\n\n"
-        f"{description}"
-    )
-
+        with open(p,encoding="utf-8")as f:d=json.load(f)
+        try:ud=datetime.strptime(d.get("upload_date"),"%Y%m%d").strftime("%b %d, %Y")
+        except(TypeError,ValueError):ud=d.get("upload_date")or"Unknown"
+        with open(p[:-10]+".txt","w",encoding="utf-8")as f:
+            f.write(f"Video URL: {d.get('webpage_url','')}\nVideo name: {d.get('title','')}\nUpload date: {ud}\nDescription:\n\n{d.get('description') or ''}")
+        os.remove(p)
+    except(OSError,ValueError):pass
+def proc_details(od,t0,printed):
+    for p in printed:
+        c=os.path.splitext(p)[0]+".info.json"
+        if os.path.exists(c):details(c)
     try:
-        with open(txt_path, "w", encoding="utf-8") as f:
-            f.write(content)
-    except OSError:
-        pass
-
+        for n in os.listdir(od):
+            if n.endswith(".info.json"):
+                f=os.path.join(od,n)
+                if os.path.getmtime(f)>=t0-2:details(f)
+    except OSError:pass
+def ui(fn):root.after(0,fn)
+def done():dlb.config(state="normal");st.config(text="")
+def download(yt,ff,url,fmt,am,od,ck,sd):
+    os.makedirs(od,exist_ok=True)
+    c=[yt,"--encoding","utf-8","--ffmpeg-location",ff,"--js-runtimes","node","--no-warnings"]
+    if ck:c+=["--cookies",ck]
+    if fmt=="audio":c+=["-f","bestaudio[ext=webm]/bestaudio"]+(["--extract-audio","--audio-format","mp3"]if am=="mp3"else[])
+    else:c+=["-f","bestvideo+bestaudio","--merge-output-format","mp4"]
+    c+=["--output",os.path.join(od,"%(title)s.%(ext)s")]+(["--write-info-json"]if sd else[])+["--print","after_move:filepath",url]
+    t0=time.time()
     try:
-        os.remove(info_json_path)
-    except OSError:
-        pass
-
-
-def run_download(ytdlp_exe, ffmpeg_dir, url, format_choice, use_custom_path, custom_path,
-                  use_cookies, cookies_path, save_details):
-    output_dir = custom_path if use_custom_path else DEFAULT_OUTPUT_DIR
-    os.makedirs(output_dir, exist_ok=True)
-
-    output_template = os.path.join(output_dir, "%(title)s.%(ext)s")
-
-    cmd = [ytdlp_exe, "--ffmpeg-location", ffmpeg_dir, "--js-runtimes", "node", "--no-warnings"]
-
-    if use_cookies and cookies_path.strip():
-        cmd += ["--cookies", cookies_path.strip()]
-
-    if format_choice == "mp3":
-        cmd += ["-f", "bestaudio", "--extract-audio", "--audio-format", "mp3"]
-    else:
-        cmd += ["-f", "bestvideo+bestaudio", "--merge-output-format", "mp4"]
-
-    cmd += ["--output", output_template]
-
-    if save_details:
-        cmd += ["--write-info-json"]
-
-    cmd += ["--print", "after_move:filepath", url]
-
-    try:
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-
-        if save_details:
-            lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-            if lines:
-                final_video_path = lines[-1]
-                write_details_file(final_video_path, use_cookies, cookies_path)
-
-        messagebox.showinfo("Success", f"Downloaded to:\n{output_dir}")
-        os.startfile(output_dir)
-    except subprocess.CalledProcessError:
-        messagebox.showerror("Error", "Download failed. Check the URL, paths, or cookies file.")
-    finally:
-        download_button.config(state="normal")
-        status_label.config(text="")
-
-
-def start_download():
-    ytdlp_exe = ytdlp_path_var.get().strip()
-    ffmpeg_dir = ffmpeg_path_var.get().strip()
-
-    if not os.path.isfile(ytdlp_exe):
-        messagebox.showerror("Error", "Invalid yt-dlp executable path.")
-        return
-
-    if not os.path.isdir(ffmpeg_dir):
-        messagebox.showerror("Error", "Invalid FFmpeg folder path.")
-        return
-
-    url = url_entry.get().strip()
-    if not url:
-        messagebox.showerror("Error", "Enter a URL.")
-        return
-
-    format_choice = format_var.get()
-    use_custom_path = bool(custom_path_var.get())
-    custom_path = custom_path_entry.get().strip()
-    use_cookies = bool(cookies_var.get())
-    cookies_path = cookies_entry.get().strip()
-    save_details = bool(save_details_var.get())
-
-    if use_custom_path and not os.path.isdir(custom_path):
-        messagebox.showerror("Error", "Custom output path is invalid.")
-        return
-
-    if use_cookies and not os.path.isfile(cookies_path):
-        messagebox.showerror("Error", "Cookies file path is invalid.")
-        return
-
-    save_config()
-
-    download_button.config(state="disabled")
-    status_label.config(text="Downloading...")
-
-    threading.Thread(target=run_download, args=(
-        ytdlp_exe, ffmpeg_dir, url, format_choice, use_custom_path, custom_path,
-        use_cookies, cookies_path, save_details
-    ), daemon=True).start()
-
-
-def toggle_custom_path():
-    state = "normal" if custom_path_var.get() else "disabled"
-    custom_path_entry.config(state=state)
-    browse_path_button.config(state=state)
-    save_config()
-
-
-def toggle_cookies():
-    state = "normal" if cookies_var.get() else "disabled"
-    cookies_entry.config(state=state)
-    browse_cookies_button.config(state=state)
-
-
-def toggle_save_details():
-    save_config()
-
-
-def browse_ytdlp():
-    file_selected = filedialog.askopenfilename(filetypes=[("Executable files", "*.exe"), ("All files", "*.*")])
-    if file_selected:
-        ytdlp_path_var.set(file_selected)
-
-
-def browse_ffmpeg():
-    folder_selected = filedialog.askdirectory()
-    if folder_selected:
-        ffmpeg_path_var.set(folder_selected)
-
-
-def browse_folder():
-    folder_selected = filedialog.askdirectory()
-    if folder_selected:
-        custom_path_entry.delete(0, tk.END)
-        custom_path_entry.insert(0, folder_selected)
-        save_config()
-
-
-def browse_cookies():
-    file_selected = filedialog.askopenfilename(filetypes=[("Cookies file", "*.txt"), ("All files", "*.*")])
-    if file_selected:
-        cookies_entry.delete(0, tk.END)
-        cookies_entry.insert(0, file_selected)
-
-
-root = tk.Tk()
-root.title("YouTube Downloader")
-root.geometry("480x580")
-root.resizable(False, False)
-
-ytdlp_path_var = tk.StringVar(value=config["ytdlp_path"])
-ytdlp_path_var.trace_add("write", save_config)
-
-tk.Label(root, text="yt-dlp Path:").pack(pady=(10, 0))
-frame_ytdlp = tk.Frame(root)
-ytdlp_entry = tk.Entry(frame_ytdlp, width=45, textvariable=ytdlp_path_var)
-ytdlp_entry.pack(side="left")
-tk.Button(frame_ytdlp, text="Browse", command=browse_ytdlp).pack(side="left", padx=5)
-frame_ytdlp.pack(pady=5)
-
-ffmpeg_path_var = tk.StringVar(value=config["ffmpeg_path"])
-ffmpeg_path_var.trace_add("write", save_config)
-
-tk.Label(root, text="FFmpeg Folder:").pack(pady=(5, 0))
-frame_ffmpeg = tk.Frame(root)
-ffmpeg_entry = tk.Entry(frame_ffmpeg, width=45, textvariable=ffmpeg_path_var)
-ffmpeg_entry.pack(side="left")
-tk.Button(frame_ffmpeg, text="Browse", command=browse_ffmpeg).pack(side="left", padx=5)
-frame_ffmpeg.pack(pady=5)
-
-tk.Label(root, text="YouTube URL:").pack(pady=5)
-url_entry = tk.Entry(root, width=60)
-url_entry.pack(pady=5)
-
-format_var = tk.StringVar(value="mp3")
-frame_format = tk.Frame(root)
-tk.Radiobutton(frame_format, text="MP3", variable=format_var, value="mp3").pack(side="left", padx=10)
-tk.Radiobutton(frame_format, text="MP4", variable=format_var, value="mp4").pack(side="left", padx=10)
-frame_format.pack()
-
-custom_path_var = tk.IntVar(value=1 if config["output_folder_enabled"] else 0)
-custom_path_check = tk.Checkbutton(root, text="Custom output folder", variable=custom_path_var, command=toggle_custom_path)
-custom_path_check.pack(pady=(10, 0))
-frame_path = tk.Frame(root)
-custom_path_entry = tk.Entry(frame_path, width=45)
-custom_path_entry.insert(0, config["output_folder_path"])
-custom_path_entry.pack(side="left")
-browse_path_button = tk.Button(frame_path, text="Browse", command=browse_folder)
-browse_path_button.pack(side="left", padx=5)
-frame_path.pack()
-
-if not config["output_folder_enabled"]:
-    custom_path_entry.config(state="disabled")
-    browse_path_button.config(state="disabled")
-
-cookies_var = tk.IntVar(value=0)
-cookies_check = tk.Checkbutton(root, text="Use cookies file", variable=cookies_var, command=toggle_cookies)
-cookies_check.pack(pady=(10, 0))
-frame_cookies = tk.Frame(root)
-cookies_entry = tk.Entry(frame_cookies, width=45, state="disabled")
-cookies_entry.pack(side="left")
-browse_cookies_button = tk.Button(frame_cookies, text="Browse", state="disabled", command=browse_cookies)
-browse_cookies_button.pack(side="left", padx=5)
-frame_cookies.pack()
-
-save_details_var = tk.IntVar(value=1 if config["save_details_enabled"] else 0)
-save_details_check = tk.Checkbutton(root, text="Save details",
-                                     variable=save_details_var, command=toggle_save_details)
-save_details_check.pack(pady=(10, 0))
-
-download_button = tk.Button(root, text="Download", command=start_download)
-download_button.pack(pady=15)
-
-status_label = tk.Label(root, text="", fg="blue")
-status_label.pack()
-
+        r=run(c)
+        if r.returncode:raise RuntimeError
+        if sd:proc_details(od,t0,[l.strip()for l in r.stdout.splitlines()if l.strip()])
+        def ok():
+            mb.showinfo("Success",f"Downloaded to:\n{od}");os.startfile(od)
+        ui(ok)
+    except Exception:ui(lambda:mb.showerror("Error","Download failed. Check the URL, paths, or cookies file."))
+    finally:ui(done)
+def start():
+    yt,ff,url=yv.get().strip(),fv.get().strip(),ue.get().strip()
+    if not os.path.isfile(yt):return mb.showerror("Error","Invalid yt-dlp executable path.")
+    if not os.path.isdir(ff):return mb.showerror("Error","Invalid FFmpeg folder path.")
+    if not url:return mb.showerror("Error","Enter a URL.")
+    cu,cp,ck,cki=bool(cpv.get()),cpe.get().strip(),bool(ckv.get()),cke.get().strip()
+    if cu and not os.path.isdir(cp):return mb.showerror("Error","Custom output path is invalid.")
+    if ck and not os.path.isfile(cki):return mb.showerror("Error","Cookies file path is invalid.")
+    save();dlb.config(state="disabled");st.config(text="Downloading...")
+    threading.Thread(target=download,args=(yt,ff,url,fmv.get(),amv.get(),cp if cu else OUT,cki if ck else"",bool(sdv.get())),daemon=True).start()
+def update():
+    yt=yv.get().strip()
+    if not os.path.isfile(yt):return mb.showerror("Error","Invalid yt-dlp executable path.")
+    ub.config(state="disabled");st.config(text="Updating yt-dlp...")
+    def w():
+        try:r=run([yt,"-U"]);m=(r.stdout+r.stderr).strip()or"Done."
+        except OSError as e:m=str(e)
+        def f():ub.config(state="normal");st.config(text="");mb.showinfo("Update yt-dlp",m)
+        ui(f)
+    threading.Thread(target=w,daemon=True).start()
+def setst(ws,on):
+    for w in ws:w.config(state="normal"if on else"disabled")
+def tcp():setst([cpe,cpb],cpv.get());save()
+def tck():setst([cke,ckb],ckv.get())
+def tfmt():setst(amr,fmv.get()=="audio")
+def fill(e,v):e.config(state="normal");e.delete(0,tk.END);e.insert(0,v)
+def bfile(var,ft):
+    f=fd.askopenfilename(filetypes=ft)
+    if f:var.set(f)
+def bfolder(var):
+    f=fd.askdirectory()
+    if f:var.set(f)
+def bcp():
+    f=fd.askdirectory()
+    if f:fill(cpe,f);save()
+def bck():
+    f=fd.askopenfilename(filetypes=[("Cookies file","*.txt"),("All files","*.*")])
+    if f:fill(cke,f)
+def row(var=None,cmd=None,**k):
+    fr=tk.Frame(root);e=tk.Entry(fr,width=45,**({"textvariable":var}if var else{}),**k);e.pack(side="left")
+    b=tk.Button(fr,text="Browse",command=cmd,**k);b.pack(side="left",padx=5);fr.pack(pady=5);return e,b
+root=tk.Tk();root.title("YouTube Downloader");root.geometry("480x680");root.resizable(False,False)
+yv=tk.StringVar(value=cfg["ytdlp_path"]);fv=tk.StringVar(value=cfg["ffmpeg_path"])
+tk.Label(root,text="yt-dlp Path:").pack(pady=(10,0))
+row(yv,lambda:bfile(yv,[("Executable files","*.exe"),("All files","*.*")]))
+ub=tk.Button(root,text="Update yt-dlp",command=update);ub.pack()
+tk.Label(root,text="FFmpeg Folder:").pack(pady=(5,0))
+row(fv,lambda:bfolder(fv))
+tk.Label(root,text="YouTube URL:").pack(pady=5)
+ue=tk.Entry(root,width=60);ue.pack(pady=5)
+fmv=tk.StringVar(value="audio");ff_=tk.Frame(root)
+for t,v in(("Audio","audio"),("Video","video")):tk.Radiobutton(ff_,text=t,variable=fmv,value=v,command=tfmt).pack(side="left",padx=10)
+ff_.pack()
+amv=tk.StringVar(value=cfg["audio_mode"]);af=tk.Frame(root)
+amr=[tk.Radiobutton(af,text=t,variable=amv,value=v,command=save)for t,v in(("WebM (lossless)","webm"),("MP3 (transcoded)","mp3"))]
+for r_ in amr:r_.pack(side="left",padx=10)
+af.pack(pady=(5,0))
+cpv=tk.IntVar(value=int(cfg["output_folder_enabled"]))
+tk.Checkbutton(root,text="Custom output folder",variable=cpv,command=tcp).pack(pady=(10,0))
+cpe,cpb=row(None,bcp);cpe.insert(0,cfg["output_folder_path"])
+ckv=tk.IntVar()
+tk.Checkbutton(root,text="Use cookies file",variable=ckv,command=tck).pack(pady=(10,0))
+cke,ckb=row(None,bck,state="disabled")
+sdv=tk.IntVar(value=int(cfg["save_details_enabled"]))
+tk.Checkbutton(root,text="Save details",variable=sdv,command=save).pack(pady=(10,0))
+dlb=tk.Button(root,text="Download",command=start);dlb.pack(pady=15)
+st=tk.Label(root,text="",fg="blue");st.pack()
+setst([cpe,cpb],cpv.get());tfmt()
+yv.trace_add("write",save);fv.trace_add("write",save)
 root.mainloop()
